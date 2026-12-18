@@ -2771,6 +2771,7 @@ static void walt_update_cluster_topology(void)
 		if (policy) {
 			cluster->max_possible_freq = policy->cpuinfo.max_freq;
 			cluster->max_freq = policy->max;
+			cluster->cur_freq = policy->cur ? policy->cur : policy->max;
 			for_each_cpu(i, &cluster->cpus) {
 				wrq = (struct walt_rq *) cpu_rq(i)->android_vendor_data1;
 				cpumask_copy(&wrq->freq_domain_cpumask,
@@ -2818,17 +2819,22 @@ static int cpufreq_notifier_trans(struct notifier_block *nb,
 	unsigned int cpu = freq->policy->cpu, new_freq = freq->new;
 	unsigned long flags;
 	struct walt_sched_cluster *cluster;
-	struct walt_rq *wrq = (struct walt_rq *) cpu_rq(cpu)->android_vendor_data1;
-	struct cpumask policy_cpus = wrq->freq_domain_cpumask;
+	struct walt_rq *wrq;
+	struct cpumask policy_cpus;
 	int i, j;
 
-	if (use_cycle_counter)
-		return NOTIFY_DONE;
-	wrq = (struct walt_rq *) cpu_rq(cpumask_first(&policy_cpus))->android_vendor_data1;
-	if (wrq->cluster == &init_cluster)
+	if (use_cycle_counter || val != CPUFREQ_POSTCHANGE)
 		return NOTIFY_DONE;
 
-	if (val != CPUFREQ_POSTCHANGE)
+	if (cpu >= nr_cpu_ids)
+		return NOTIFY_DONE;
+
+	wrq = (struct walt_rq *) cpu_rq(cpu)->android_vendor_data1;
+	if (!wrq->cluster || wrq->cluster == &init_cluster)
+		return NOTIFY_DONE;
+
+	policy_cpus = wrq->freq_domain_cpumask;
+	if (cpumask_empty(&policy_cpus))
 		return NOTIFY_DONE;
 
 	if (cpu_cur_freq(cpu) == new_freq)
@@ -2837,6 +2843,8 @@ static int cpufreq_notifier_trans(struct notifier_block *nb,
 	for_each_cpu(i, &policy_cpus) {
 		wrq = (struct walt_rq *) cpu_rq(i)->android_vendor_data1;
 		cluster = wrq->cluster;
+		if (!cluster || cluster == &init_cluster)
+			return NOTIFY_DONE;
 
 		for_each_cpu(j, &cluster->cpus) {
 			struct rq *rq = cpu_rq(j);
@@ -2859,13 +2867,15 @@ static struct notifier_block notifier_trans_block = {
 
 static void walt_init_cycle_counter(void)
 {
-	if (qcom_cpufreq_get_cpu_cycle_counter(smp_processor_id()) != U64_MAX) {
+	if (qcom_cpufreq_get_cpu_cycle_counter(smp_processor_id()) != U64_MAX)
 		use_cycle_counter = true;
-		return;
-	}
+}
 
-	cpufreq_register_notifier(&notifier_trans_block,
-				  CPUFREQ_TRANSITION_NOTIFIER);
+static void walt_register_cpufreq_notifier(void)
+{
+	if (!use_cycle_counter)
+		cpufreq_register_notifier(&notifier_trans_block,
+					  CPUFREQ_TRANSITION_NOTIFIER);
 }
 
 static void transfer_busy_time(struct rq *rq,
@@ -5128,6 +5138,7 @@ static void walt_init(struct work_struct *work)
 	}
 
 	stop_machine(walt_init_stop_handler, NULL, NULL);
+	walt_register_cpufreq_notifier();
 
 	/*
 	 * validate root-domain perf-domain is configured properly
