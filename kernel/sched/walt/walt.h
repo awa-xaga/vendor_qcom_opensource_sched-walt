@@ -7,8 +7,8 @@
 #ifndef _WALT_H
 #define _WALT_H
 
-#include "../../../kernel/sched/sched.h"
-#include "../../../fs/proc/internal.h"
+#include <kernel/sched/sched.h>
+#include <fs/proc/internal.h>
 #include <linux/sched/walt.h>
 #include <linux/jump_label.h>
 
